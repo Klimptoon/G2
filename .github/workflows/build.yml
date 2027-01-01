@@ -115,7 +115,7 @@ jobs:
           out="$RUNNER_TEMP/g2-lock-review"
           mkdir -p "$out"
           cp pnpm-lock.yaml "$out/pnpm-lock.yaml"
-          (cd "$out" && shasum -a 256 pnpm-lock.yaml > pnpm-lock.yaml.sha256)
+          (cd "$out" && sha256sum pnpm-lock.yaml > pnpm-lock.yaml.sha256)
       - name: Deliver dependency graph for private independent audit
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
