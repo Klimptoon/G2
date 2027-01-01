@@ -1,42 +1,127 @@
-name: build
+name: G2 dependency lock audit (test only)
 
 on:
   push:
-    branches: [v5]
-  pull_request:
-    branches: [v5]
+    branches:
+      - ci/g2-treemap-path-lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: g2-lock-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build:
+  resolve-lock:
+    if: github.repository == 'Klimptoon/G2' && github.event_name == 'push' && github.ref == 'refs/heads/ci/g2-treemap-path-lock'
     runs-on: macos-latest
-
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+      NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+      NPM_CONFIG_IGNORE_PNPMFILE: 'true'
+      NPM_CONFIG_BLOCK_EXOTIC_SUBDEPS: 'true'
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js environment
-        uses: actions/setup-node@v4
+      - name: Checkout exact branch commit without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          node-version: 22
-
-      - name: Run CI
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Setup Node 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify repository inputs
+        shell: bash
         run: |
-          npm install -g pnpm@10
-          pnpm install
-          pnpm run ci
-
-      - name: Update coverall
-        if: ${{ success() }}
-        uses: coverallsapp/github-action@master
+          set -euo pipefail
+          test "$(git hash-object package.json)" = "4f371a04d2304c85ff824fe120c97a3de2c75482"
+          for path in .npmrc .pnpmfile.cjs .pnpmfile.js pnpm-workspace.yaml pnpm-lock.yaml package-lock.json yarn.lock node_modules; do
+            test ! -e "$path"
+          done
+      - name: Verify pinned pnpm tool (no project installation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/g2-pnpm-tool"
+          mkdir -p "$tool"
+          archive="$tool/pnpm.tgz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 2 \
+            https://registry.npmjs.org/pnpm/-/pnpm-10.34.11.tgz -o "$archive"
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const got = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64");
+            if (got !== "sha512-vE6MJGPURhc+Y5rsOoGCyRxCDFTxaEOMa18VRwZ6YKYs5+Egll88TSwNZChktsiDpz6yz7O9b+aavi2oNgaGbA==") {
+              throw new Error("Pinned pnpm integrity mismatch");
+            }
+          ' "$archive"
+          python3 - "$archive" <<'PY'
+          import sys, tarfile
+          from pathlib import PurePosixPath
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              for member in archive:
+                  path = PurePosixPath(member.name)
+                  if path.is_absolute() or ".." in path.parts or not path.parts or path.parts[0] != "package":
+                      raise SystemExit("Unexpected pnpm archive path")
+                  if not (member.isdir() or member.isfile()):
+                      raise SystemExit("Unexpected pnpm archive member type")
+          PY
+          tar -xzf "$archive" -C "$tool"
+          test "$(node "$tool/package/bin/pnpm.cjs" --version)" = "10.34.11"
+      - name: Resolve only the lock graph, scripts disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/g2-lock-home"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export npm_config_userconfig="$HOME/.npmrc"
+          export npm_config_globalconfig="$HOME/.npmrc"
+          export npm_config_registry=https://registry.npmjs.org/
+          export npm_config_ignore_scripts=true
+          export npm_config_ignore_pnpmfile=true
+          export npm_config_block_exotic_subdeps=true
+          export GIT_CONFIG_NOSYSTEM=1
+          export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+          mkdir -p "$XDG_CONFIG_HOME"
+          touch "$HOME/.npmrc"
+          tool="$RUNNER_TEMP/g2-pnpm-tool/package/bin/pnpm.cjs"
+          project="$RUNNER_TEMP/g2-lock-project"
+          test ! -e "$project"
+          mkdir "$project"
+          cp "$GITHUB_WORKSPACE/package.json" "$project/package.json"
+          cd "$project"
+          test "$(git hash-object package.json)" = "4f371a04d2304c85ff824fe120c97a3de2c75482"
+          test "$(node "$tool" config get block-exotic-subdeps)" = 'true'
+          node "$tool" install --lockfile-only --no-frozen-lockfile --ignore-scripts --ignore-pnpmfile --registry=https://registry.npmjs.org/
+          test -s pnpm-lock.yaml
+          test ! -e node_modules
+          test "$(git hash-object package.json)" = "4f371a04d2304c85ff824fe120c97a3de2c75482"
+          shopt -s dotglob nullglob
+          for entry in *; do
+            case "$entry" in
+              package.json|pnpm-lock.yaml) ;;
+              *) printf 'Unexpected resolution output: %s\n' "$entry" >&2; exit 1 ;;
+            esac
+          done
+          git -C "$GITHUB_WORKSPACE" diff --exit-code
+          test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=all)"
+          out="$RUNNER_TEMP/g2-lock-review"
+          mkdir -p "$out"
+          cp pnpm-lock.yaml "$out/pnpm-lock.yaml"
+          (cd "$out" && shasum -a 256 pnpm-lock.yaml > pnpm-lock.yaml.sha256)
+      - name: Deliver dependency graph for private independent audit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload blob report to GitHub Actions Artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: snapshots
+          name: g2-pnpm-lock-review
           path: |
-            __tests__/integration/snapshots/**/*-actual.svg
-            __tests__/integration/snapshots/**/*-actual.html
+            ${{ runner.temp }}/g2-lock-review/pnpm-lock.yaml
+            ${{ runner.temp }}/g2-lock-review/pnpm-lock.yaml.sha256
+          if-no-files-found: error
           retention-days: 1
