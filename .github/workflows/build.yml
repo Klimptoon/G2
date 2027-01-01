@@ -126,3 +126,4 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 # Lock-only resolver on Ubuntu after macOS queue cancellation; no project execution.
+# Trigger independently reviewed portable lock-only resolver.
