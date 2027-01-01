@@ -125,3 +125,4 @@ jobs:
             ${{ runner.temp }}/g2-lock-review/pnpm-lock.yaml.sha256
           if-no-files-found: error
           retention-days: 1
+# Trigger reviewed lock-only audit; no behavior change.
