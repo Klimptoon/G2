@@ -15,7 +15,7 @@ concurrency:
 jobs:
   resolve-lock:
     if: github.repository == 'Klimptoon/G2' && github.event_name == 'push' && github.ref == 'refs/heads/ci/g2-treemap-path-lock'
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       CI: 'true'
@@ -125,4 +125,4 @@ jobs:
             ${{ runner.temp }}/g2-lock-review/pnpm-lock.yaml.sha256
           if-no-files-found: error
           retention-days: 1
-# Trigger reviewed lock-only audit; no behavior change.
+# Lock-only resolver on Ubuntu after macOS queue cancellation; no project execution.
